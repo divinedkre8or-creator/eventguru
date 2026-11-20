@@ -41,6 +41,12 @@ const Login = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (user) {
+      navigate("/dashboard");
+    }
+  }, [user, navigate]);
+
+  useEffect(() => {
     if (urlEmail) {
       setEmail(urlEmail);
     }
