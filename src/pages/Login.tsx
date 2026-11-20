@@ -36,15 +36,37 @@ const Login = () => {
   const [sendingReset, setSendingReset] = useState(false);
   const [resetSent, setResetSent] = useState(false);
 
+  // Set New Password (Recovery Flow) state
+  const [isNewPasswordOpen, setIsNewPasswordOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+
   const { signIn, user } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (user) {
+    if (window.location.hash.includes("type=recovery")) {
+      setIsNewPasswordOpen(true);
+      return;
+    }
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setIsNewPasswordOpen(true);
+      }
+    });
+
+    return () => {
+      authListener?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (user && !isNewPasswordOpen && !window.location.hash.includes("type=recovery")) {
       navigate("/dashboard");
     }
-  }, [user, navigate]);
+  }, [user, navigate, isNewPasswordOpen]);
 
   useEffect(() => {
     if (urlEmail) {
@@ -96,6 +118,26 @@ const Login = () => {
       toast({ variant: "destructive", title: "Error", description: err.message || "Failed to send reset link." });
     } finally {
       setSendingReset(false);
+    }
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPassword || newPassword.length < 6) {
+      toast({ variant: "destructive", title: "Invalid password", description: "Password must be at least 6 characters." });
+      return;
+    }
+    setUpdatingPassword(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      toast({ title: "Password updated!", description: "Your new password is saved. Welcome back!" });
+      setIsNewPasswordOpen(false);
+      navigate("/dashboard");
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Update failed", description: err.message || "Failed to update password." });
+    } finally {
+      setUpdatingPassword(false);
     }
   };
 
@@ -357,6 +399,60 @@ const Login = () => {
               </div>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Set New Password Dialog (After Recovery Verification) */}
+      <Dialog open={isNewPasswordOpen} onOpenChange={setIsNewPasswordOpen}>
+        <DialogContent className="max-w-md w-full p-6 bg-card border-border rounded-2xl shadow-2xl font-sans">
+          <DialogHeader className="text-left space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-500">
+                <KeyRound className="w-4 h-4" />
+              </span>
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-muted-foreground">
+                ACCOUNT RECOVERY VERIFIED
+              </span>
+            </div>
+            <DialogTitle className="font-heading text-lg font-black tracking-tight text-foreground">
+              Choose a New Password
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground leading-relaxed">
+              Your identity has been verified. Enter a new password below to secure your account and enter your dashboard.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleUpdatePassword} className="space-y-4 pt-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold text-foreground">New Password</Label>
+              <Input
+                type="password"
+                placeholder="At least 6 characters"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="bg-background border-border text-foreground h-11 rounded-xl text-xs"
+                minLength={6}
+                required
+                autoFocus
+              />
+            </div>
+
+            <Button
+              type="submit"
+              variant="secondary"
+              disabled={updatingPassword || !newPassword || newPassword.length < 6}
+              className="w-full text-xs font-bold h-11 rounded-xl shadow-sm mt-2"
+            >
+              {updatingPassword ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                  Saving New Password...
+                </>
+              ) : (
+                "Save Password & Open Dashboard"
+              )}
+            </Button>
+          </form>
         </DialogContent>
       </Dialog>
     </div>
