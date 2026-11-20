@@ -55,3 +55,4 @@ export const getDirectWhatsAppTicketUrl = (
   }
   return `https://wa.me/?text=${encodedText}`;
 };
+

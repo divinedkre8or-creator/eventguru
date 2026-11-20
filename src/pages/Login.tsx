@@ -3,7 +3,14 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Eye, EyeOff, Loader2, AlertCircle, RefreshCw, CheckCircle2 } from "lucide-react";
+import { Eye, EyeOff, Loader2, AlertCircle, RefreshCw, CheckCircle2, KeyRound } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -22,6 +29,12 @@ const Login = () => {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [resendingEmail, setResendingEmail] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
+
+  // Forgot Password modal state
+  const [isForgotOpen, setIsForgotOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState("");
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
 
   const { signIn, user } = useAuth();
   const { toast } = useToast();
@@ -52,6 +65,31 @@ const Login = () => {
       toast({ variant: "destructive", title: "Error", description: err.message || "Failed to resend email." });
     } finally {
       setResendingEmail(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = resetEmail.trim() || email.trim();
+    if (!targetEmail) {
+      toast({ variant: "destructive", title: "Email required", description: "Please enter your account email address." });
+      return;
+    }
+    setSendingReset(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
+        redirectTo: `${window.location.origin}/login`,
+      });
+      if (error) {
+        toast({ variant: "destructive", title: "Reset failed", description: error.message });
+      } else {
+        setResetSent(true);
+        toast({ title: "Reset link sent", description: "Check your email inbox and spam folder for the password reset link." });
+      }
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Error", description: err.message || "Failed to send reset link." });
+    } finally {
+      setSendingReset(false);
     }
   };
 
@@ -170,9 +208,17 @@ const Login = () => {
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label className="text-xs font-bold text-foreground">Password</Label>
-                <span className="text-secondary text-xs font-bold cursor-pointer hover:opacity-80 transition-opacity">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetEmail(email.trim());
+                    setResetSent(false);
+                    setIsForgotOpen(true);
+                  }}
+                  className="text-secondary text-xs font-bold hover:opacity-80 transition-opacity cursor-pointer"
+                >
                   Forgot password?
-                </span>
+                </button>
               </div>
               <div className="relative">
                 <Input
@@ -223,6 +269,90 @@ const Login = () => {
         <Link to="/privacy" className="hover:text-foreground">Privacy</Link>
         <Link to="/cookies" className="hover:text-foreground">Cookies</Link>
       </footer>
+
+      {/* Forgot Password Dialog */}
+      <Dialog open={isForgotOpen} onOpenChange={setIsForgotOpen}>
+        <DialogContent className="max-w-md w-full p-6 bg-card border-border rounded-2xl shadow-2xl font-sans">
+          <DialogHeader className="text-left space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-secondary/10 text-secondary">
+                <KeyRound className="w-4 h-4" />
+              </span>
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-muted-foreground">
+                ACCOUNT RECOVERY
+              </span>
+            </div>
+            <DialogTitle className="font-heading text-lg font-black tracking-tight text-foreground">
+              Reset Your Password
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground leading-relaxed">
+              Enter your registered email address. We'll send you a secure link to reset your password and recover your account.
+            </DialogDescription>
+          </DialogHeader>
+
+          {resetSent ? (
+            <div className="py-4 space-y-3">
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Password reset link sent!</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Please check your inbox (and spam/junk folder) for instructions to reset your password.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsForgotOpen(false)}
+                className="w-full text-xs font-bold h-10 rounded-xl"
+              >
+                Close
+              </Button>
+            </div>
+          ) : (
+            <form onSubmit={handleResetPassword} className="space-y-4 pt-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold text-foreground">Account Email</Label>
+                <Input
+                  type="email"
+                  placeholder="you@example.com"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  className="bg-background border-border text-foreground h-11 rounded-xl text-xs"
+                  required
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setIsForgotOpen(false)}
+                  className="text-xs font-semibold h-10 px-4 rounded-xl"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  disabled={sendingReset || !resetEmail.trim()}
+                  className="text-xs font-bold h-10 px-5 rounded-xl shadow-sm"
+                >
+                  {sendingReset ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                      Sending...
+                    </>
+                  ) : (
+                    "Send Reset Link"
+                  )}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
