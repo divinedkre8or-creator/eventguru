@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { KenteStripe } from "@/components/KenteStripe";
 import { toast } from "sonner";
 import { compressImageToBase64 } from "@/lib/imageUtils";
+import { downloadDpFlyer } from "@/lib/dpCanvasRenderer";
 import { slugify } from "@/lib/slugUtils";
 import { SEOHead } from "@/components/seo/SEOHead";
 import { BrandLogo } from "@/components/brand/BrandLogo";
@@ -75,46 +76,70 @@ const DPAttendeeView = () => {
       toast.error("Please enter your name!");
       return;
     }
-    if (!containerRef.current) return;
+    if (!template) return;
 
     setGenerating(true);
+    const eventName = (template?.events as any)?.title || "Event";
+    const cleanEventName = eventName.replace(/[^a-zA-Z0-9]/g, "_");
+    const cleanAttendeeName = attendeeName.trim().replace(/\s+/g, "_");
+    const filename = `${cleanEventName}_I_Will_Be_Attending_${cleanAttendeeName}.png`;
+
     try {
-      // Small delay to ensure images are fully rendered
-      await new Promise((r) => setTimeout(r, 200));
-
-      const canvas = await html2canvas(containerRef.current, {
-        useCORS: true,
-        allowTaint: true,
-        scale: 2, // High resolution crisp export
-        width: canvasWidth,
-        height: canvasHeight,
-        windowWidth: Math.max(document.documentElement.clientWidth, canvasWidth),
-        windowHeight: Math.max(document.documentElement.clientHeight, canvasHeight),
-        backgroundColor: null,
-        onclone: (clonedDoc) => {
-          // Normalize any scaled ancestor wrappers in the cloned tree so html2canvas renders full dimensions
-          const wrapper = clonedDoc.querySelector("[data-dp-canvas-wrapper]");
-          if (wrapper) {
-            (wrapper as HTMLElement).style.transform = "none";
-            (wrapper as HTMLElement).style.width = `${canvasWidth}px`;
-            (wrapper as HTMLElement).style.height = `${canvasHeight}px`;
-          }
+      // 1. Primary Engine: High-performance Native 2D Canvas Compositor (Zero stretch, ultra-crisp 1500px+)
+      await downloadDpFlyer(
+        {
+          template,
+          attendeePhotoUrl: attendeePhoto,
+          attendeeName,
+          targetWidth: 1500,
         },
-      });
-
-      const dataUrl = canvas.toDataURL("image/png");
-      const eventName = (template?.events as any)?.title || "Event";
-      const cleanEventName = eventName.replace(/[^a-zA-Z0-9]/g, "_");
-      const cleanAttendeeName = attendeeName.trim().replace(/\s+/g, "_");
-
-      const link = document.createElement("a");
-      link.download = `${cleanEventName}_I_Will_Be_Attending_${cleanAttendeeName}.png`;
-      link.href = dataUrl;
-      link.click();
+        filename
+      );
 
       toast.success("Flyer downloaded! Post it on WhatsApp Status & Instagram Stories!");
-    } catch (err: any) {
-      console.error(err);
+    } catch (primaryErr: any) {
+      console.warn("Native canvas download fallback triggered:", primaryErr);
+
+      // 2. Fallback Engine: html2canvas in case of rare canvas security/CORS restrictions
+      if (containerRef.current) {
+        try {
+          await new Promise((r) => setTimeout(r, 200));
+          const canvas = await html2canvas(containerRef.current, {
+            useCORS: true,
+            allowTaint: true,
+            scale: 2.5,
+            width: canvasWidth,
+            height: canvasHeight,
+            windowWidth: Math.max(document.documentElement.clientWidth, canvasWidth),
+            windowHeight: Math.max(document.documentElement.clientHeight, canvasHeight),
+            backgroundColor: null,
+            onclone: (clonedDoc) => {
+              const wrapper = clonedDoc.querySelector("[data-dp-canvas-wrapper]");
+              if (wrapper) {
+                (wrapper as HTMLElement).style.transform = "none";
+                (wrapper as HTMLElement).style.width = `${canvasWidth}px`;
+                (wrapper as HTMLElement).style.height = `${canvasHeight}px`;
+              }
+            },
+          });
+
+          const dataUrl = canvas.toDataURL("image/png");
+          const link = document.createElement("a");
+          link.download = filename;
+          link.href = dataUrl;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          toast.success("Flyer downloaded! Post it on WhatsApp Status & Instagram Stories!");
+          return;
+        } catch (fallbackErr: any) {
+          console.error(fallbackErr);
+          toast.error("Failed to generate flyer. Please try again.");
+          return;
+        }
+      }
+
       toast.error("Failed to generate flyer. Please try again.");
     } finally {
       setGenerating(false);
@@ -330,7 +355,7 @@ const DPAttendeeView = () => {
                     width: canvasWidth,
                     height: canvasHeight,
                     backgroundImage: `url(${template.template_image_url})`,
-                    backgroundSize: "100% 100%",
+                    backgroundSize: "cover",
                     backgroundPosition: "center",
                     backgroundRepeat: "no-repeat",
                   }}

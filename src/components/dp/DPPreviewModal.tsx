@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Download, Loader2, Image as ImageIcon, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { compressImageToBase64 } from "@/lib/imageUtils";
+import { downloadDpFlyer } from "@/lib/dpCanvasRenderer";
 
 interface DpTemplateData {
   template_image_url: string;
@@ -69,38 +70,65 @@ export const DPPreviewModal = ({ open, onOpenChange, template, eventTitle }: Pro
   };
 
   const handleTestDownload = async () => {
-    if (!containerRef.current) return;
     setDownloading(true);
-    try {
-      await new Promise((r) => setTimeout(r, 200));
-      const canvas = await html2canvas(containerRef.current, {
-        useCORS: true,
-        allowTaint: true,
-        scale: 2, // High resolution crisp export
-        width: canvasWidth,
-        height: canvasHeight,
-        windowWidth: Math.max(document.documentElement.clientWidth, canvasWidth),
-        windowHeight: Math.max(document.documentElement.clientHeight, canvasHeight),
-        backgroundColor: null,
-        onclone: (clonedDoc) => {
-          // Normalize wrapper transform in cloned tree to capture full unscaled dimensions
-          const wrapper = clonedDoc.querySelector("[data-dp-canvas-wrapper]");
-          if (wrapper) {
-            (wrapper as HTMLElement).style.transform = "none";
-            (wrapper as HTMLElement).style.width = `${canvasWidth}px`;
-            (wrapper as HTMLElement).style.height = `${canvasHeight}px`;
-          }
-        },
-      });
+    const filename = `Sample-Flyer-${testName.replace(/\s+/g, "_")}.png`;
 
-      const dataUrl = canvas.toDataURL("image/png");
-      const link = document.createElement("a");
-      link.download = `Sample-Flyer-${testName.replace(/\s+/g, "_")}.png`;
-      link.href = dataUrl;
-      link.click();
+    try {
+      // 1. Primary Engine: High-performance Native 2D Canvas Compositor (Zero stretch, ultra-crisp 1500px+)
+      await downloadDpFlyer(
+        {
+          template,
+          attendeePhotoUrl: testPhoto,
+          attendeeName: testName,
+          targetWidth: 1500,
+        },
+        filename
+      );
+
       toast.success("Sample Flyer downloaded! Check your downloads folder.");
-    } catch (err: any) {
-      console.error(err);
+    } catch (primaryErr: any) {
+      console.warn("Native canvas download fallback triggered:", primaryErr);
+
+      // 2. Fallback Engine: html2canvas
+      if (containerRef.current) {
+        try {
+          await new Promise((r) => setTimeout(r, 200));
+          const canvas = await html2canvas(containerRef.current, {
+            useCORS: true,
+            allowTaint: true,
+            scale: 2.5,
+            width: canvasWidth,
+            height: canvasHeight,
+            windowWidth: Math.max(document.documentElement.clientWidth, canvasWidth),
+            windowHeight: Math.max(document.documentElement.clientHeight, canvasHeight),
+            backgroundColor: null,
+            onclone: (clonedDoc) => {
+              const wrapper = clonedDoc.querySelector("[data-dp-canvas-wrapper]");
+              if (wrapper) {
+                (wrapper as HTMLElement).style.transform = "none";
+                (wrapper as HTMLElement).style.width = `${canvasWidth}px`;
+                (wrapper as HTMLElement).style.height = `${canvasHeight}px`;
+              }
+            },
+          });
+
+          const dataUrl = canvas.toDataURL("image/png");
+          const link = document.createElement("a");
+          link.download = filename;
+          link.href = dataUrl;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          toast.success("Sample Flyer downloaded! Check your downloads folder.");
+          return;
+        } catch (fallbackErr: any) {
+          console.error(fallbackErr);
+          toast.error("Failed to generate test image.");
+          return;
+        }
+      }
+
       toast.error("Failed to generate test image.");
     } finally {
       setDownloading(false);
@@ -204,7 +232,7 @@ export const DPPreviewModal = ({ open, onOpenChange, template, eventTitle }: Pro
                     width: canvasWidth,
                     height: canvasHeight,
                     backgroundImage: `url(${template.template_image_url})`,
-                    backgroundSize: "100% 100%",
+                    backgroundSize: "cover",
                     backgroundPosition: "center",
                   }}
                 >

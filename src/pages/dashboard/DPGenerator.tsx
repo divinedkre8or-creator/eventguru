@@ -476,7 +476,7 @@ const DPGenerator = () => {
                       width: template.canvas_width,
                       height: template.canvas_height,
                       backgroundImage: `url(${template.template_image_url})`,
-                      backgroundSize: "100% 100%",
+                      backgroundSize: "cover",
                       backgroundPosition: "center",
                       backgroundRepeat: "no-repeat",
                     }}
@@ -485,12 +485,15 @@ const DPGenerator = () => {
                     <Rnd
                       size={{ width: template.image_width, height: template.image_height }}
                       position={{ x: template.image_x, y: template.image_y }}
+                      lockAspectRatio={template.image_rounded ? 1 : false}
                       onDragStop={(e, d) => setTemplate({ ...template, image_x: d.x, image_y: d.y })}
                       onResizeStop={(e, direction, ref, delta, position) => {
+                        const newWidth = parseInt(ref.style.width);
+                        const newHeight = template.image_rounded ? newWidth : parseInt(ref.style.height);
                         setTemplate({
                           ...template,
-                          image_width: parseInt(ref.style.width),
-                          image_height: parseInt(ref.style.height),
+                          image_width: newWidth,
+                          image_height: newHeight,
                           image_x: position.x,
                           image_y: position.y,
                         });
@@ -598,7 +601,19 @@ const DPGenerator = () => {
                   </span>
                   <Switch
                     checked={template.image_rounded}
-                    onCheckedChange={(c) => setTemplate({ ...template, image_rounded: c })}
+                    onCheckedChange={(c) => {
+                      if (c) {
+                        const squareSize = Math.round((template.image_width + template.image_height) / 2);
+                        setTemplate({
+                          ...template,
+                          image_rounded: true,
+                          image_width: squareSize,
+                          image_height: squareSize,
+                        });
+                      } else {
+                        setTemplate({ ...template, image_rounded: false });
+                      }
+                    }}
                   />
                 </div>
               </div>

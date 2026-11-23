@@ -111,14 +111,15 @@ export async function compressImageFile(
 }
 
 /**
- * Reads an image file and compresses it to a maximum width/height while maintaining aspect ratio,
- * and returns it as a base64 DataURL string. Used for client-side live previews (e.g. DP generator).
+ * Reads an image file and optimizes it to a maximum width/height while maintaining aspect ratio,
+ * and returns it as a base64 DataURL string. Used for client-side live previews and DP flyer generation.
+ * Retains high visual fidelity (up to 2048px at 92% quality) to ensure faces are crisp.
  */
 export const compressImageToBase64 = (
   file: File,
-  maxWidth = 800,
-  maxHeight = 800,
-  quality = 0.6
+  maxWidth = 2048,
+  maxHeight = 2048,
+  quality = 0.92
 ): Promise<string> => {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
