@@ -120,6 +120,7 @@ const EventDetails = () => {
   }
 
   const { title, image_url, venue, city, country, category, ticket_types, is_free, organiser_id, date, description } = event;
+  const activeTicketTypes = (ticket_types || []).filter((t: any) => t.is_active !== false);
   const isOrganizer = user?.id === organiser_id;
 
   const eventDateObj = new Date(date);
@@ -181,8 +182,8 @@ const EventDetails = () => {
           url: "https://eventrally.com",
         },
         offers:
-          event.ticket_types && event.ticket_types.length > 0
-            ? event.ticket_types.map((t: any) => ({
+          activeTicketTypes.length > 0
+            ? activeTicketTypes.map((t: any) => ({
                 "@type": "Offer",
                 name: t.name,
                 price: t.price || 0,
@@ -427,8 +428,8 @@ const EventDetails = () => {
                   </div>
                 )}
 
-                {ticket_types && ticket_types.length > 0 ? (
-                  ticket_types.map((ticket: any) => {
+                {activeTicketTypes.length > 0 ? (
+                  activeTicketTypes.map((ticket: any) => {
                     const originalPrice = ticket.price || 0;
                     const discountedPrice = discountPercentage > 0 ? originalPrice * (1 - discountPercentage / 100) : originalPrice;
                     

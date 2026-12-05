@@ -33,7 +33,7 @@ export const AttendeeExplore: React.FC = () => {
       try {
         const { data, error } = await supabase
           .from("events")
-          .select("id, title, date, venue, city, country, image_url, category, is_free, max_attendees, ticket_types(price)")
+          .select("id, title, date, venue, city, country, image_url, category, is_free, max_attendees, ticket_types(price, is_active)")
           .eq("status", "published")
           .order("date", { ascending: true });
 
@@ -63,10 +63,11 @@ export const AttendeeExplore: React.FC = () => {
         selectedCategory === "all" ||
         e.category?.toLowerCase().includes(selectedCategory);
 
+      const activeTickets = (e.ticket_types || []).filter((t: any) => t.is_active !== false);
       const matchPrice =
         priceFilter === "all" ||
-        (priceFilter === "free" && (e.is_free || e.ticket_types?.every((t: any) => t.price === 0))) ||
-        (priceFilter === "paid" && !e.is_free && e.ticket_types?.some((t: any) => t.price > 0));
+        (priceFilter === "free" && (e.is_free || activeTickets.every((t: any) => t.price === 0))) ||
+        (priceFilter === "paid" && !e.is_free && activeTickets.some((t: any) => t.price > 0));
 
       return matchSearch && matchCategory && matchPrice;
     });
@@ -185,8 +186,9 @@ export const AttendeeExplore: React.FC = () => {
               year: "numeric",
             });
 
-            // Calculate min price
+            // Calculate min price from active ticket tiers
             const prices = (event.ticket_types || [])
+              .filter((t: any) => t.is_active !== false)
               .map((t: any) => t.price)
               .filter((p: any) => typeof p === "number");
             const minPrice = prices.length > 0 ? Math.min(...prices) : 0;

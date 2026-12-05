@@ -160,11 +160,12 @@ serve(async (req) => {
       if (ticketTypeId) {
         const { data: t, error: tErr } = await admin
           .from("ticket_types")
-          .select("id, price, event_id, name, quantity, sold")
+          .select("id, price, event_id, name, quantity, sold, is_active")
           .eq("id", ticketTypeId)
           .maybeSingle();
 
         if (tErr || !t) return reject("This ticket tier no longer exists.");
+        if (t.is_active === false) return reject("This ticket tier is no longer available.");
         if (t.event_id !== eventId) return reject("Ticket tier does not belong to this event.");
 
         // Capacity guard

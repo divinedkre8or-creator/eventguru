@@ -14,6 +14,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { uploadImage } from "@/lib/storageUtils";
+import { ExistingTicketRecord, syncEventTicketTypes } from "@/lib/ticketSync";
 import { ShareEventModal } from "@/components/events/ShareEventModal";
 import { 
   EventType, 
@@ -113,6 +114,7 @@ const CreateEvent = () => {
 
   // Step 2: Tickets
   const [tickets, setTickets] = useState<TicketDraft[]>([{ ...emptyTicket, name: "General Admission" }]);
+  const [initialTickets, setInitialTickets] = useState<ExistingTicketRecord[]>([]);
 
   // Status Control & Deletion in Edit Mode
   const [currentStatus, setCurrentStatus] = useState<string>("published");
@@ -203,8 +205,19 @@ const CreateEvent = () => {
         }
 
         if (event.ticket_types && event.ticket_types.length > 0) {
-          if (!event.is_free) {
-            setTickets(event.ticket_types.map((t: any) => ({
+          const loadedRecords: ExistingTicketRecord[] = event.ticket_types.map((t: any) => ({
+            id: t.id,
+            name: t.name,
+            price: Number(t.price) || 0,
+            quantity: Number(t.quantity) || 0,
+            sold: Number(t.sold) || 0,
+            is_active: t.is_active !== false,
+          }));
+          setInitialTickets(loadedRecords);
+
+          const activeTickets = event.ticket_types.filter((t: any) => t.is_active !== false);
+          if (!event.is_free && activeTickets.length > 0) {
+            setTickets(activeTickets.map((t: any) => ({
               id: t.id,
               name: t.name,
               price: t.price.toString(),
@@ -213,6 +226,8 @@ const CreateEvent = () => {
               sold: t.sold || 0,
             })));
           }
+        } else {
+          setInitialTickets([]);
         }
       } catch (err: any) {
         toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -473,30 +488,17 @@ const CreateEvent = () => {
            throw updateRes.error;
         }
 
-        if (!isFree && tickets.length > 0) {
-          const ticketRows = tickets.filter(t => t.name.trim()).map((t) => ({
-             ...(t.id ? { id: t.id } : {}),
-             event_id: id!,
-             name: t.name.trim(),
-             description: t.description.trim() || null,
-             price: parseFloat(t.price) || 0,
-             quantity: parseInt(t.quantity) || 100,
-          }));
-          const { error: ticketError } = await supabase.from("ticket_types").upsert(ticketRows);
-          if (ticketError) {
-            console.error("Supabase Ticket Update Error:", ticketError);
-            throw ticketError;
-          }
-        } else if (isFree) {
-          const { data: existingTickets } = await supabase.from("ticket_types").select("id").eq("event_id", id!);
-          if (!existingTickets || existingTickets.length === 0) {
-            await supabase.from("ticket_types").insert({
-              event_id: id!,
-              name: "Free Admission",
-              price: 0,
-              quantity: Number(maxAttendees) || 1000,
-            });
-          }
+        try {
+          await syncEventTicketTypes(supabase, {
+            eventId: id!,
+            isFree,
+            maxAttendees,
+            drafts: tickets,
+            existingTickets: initialTickets,
+          });
+        } catch (ticketError) {
+          console.error("Supabase Ticket Update Error:", ticketError);
+          throw ticketError;
         }
 
       } else {
@@ -526,30 +528,13 @@ const CreateEvent = () => {
 
         eventIdResult = insertRes.data?.id || newEventId;
 
-        if (!isFree && tickets.length > 0) {
-          const ticketRows = tickets
-            .filter((t) => t.name.trim())
-            .map((t) => ({
-              event_id: eventIdResult,
-              name: t.name.trim(),
-              description: t.description.trim() || null,
-              price: parseFloat(t.price) || 0,
-              quantity: parseInt(t.quantity) || 100,
-            }));
-
-          if (ticketRows.length > 0) {
-            const { error: ticketError } = await supabase.from("ticket_types").insert(ticketRows);
-            if (ticketError) throw ticketError;
-          }
-        } else if (isFree) {
-          const { error: freeTicketError } = await supabase.from("ticket_types").insert({
-            event_id: eventIdResult,
-            name: "Free Admission",
-            price: 0,
-            quantity: Number(maxAttendees) || 1000,
-          });
-          if (freeTicketError) throw freeTicketError;
-        }
+        await syncEventTicketTypes(supabase, {
+          eventId: eventIdResult!,
+          isFree,
+          maxAttendees,
+          drafts: tickets,
+          existingTickets: [],
+        });
       }
 
       trackEvent("event_saved", {
