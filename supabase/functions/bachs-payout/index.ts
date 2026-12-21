@@ -23,6 +23,99 @@ const jsonResponse = (data: unknown, status = 200) =>
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 
+async function sendPayoutNotificationEmail(params: {
+  admin: any;
+  organiserId: string;
+  amount: number;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  reference: string;
+  status: "paid" | "processing" | "failed";
+  failureReason?: string;
+}) {
+  const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") ?? "";
+  if (!RESEND_API_KEY) return;
+
+  try {
+    const { data: userRes } = await params.admin.auth.admin.getUserById(params.organiserId);
+    const email = userRes?.user?.email;
+    if (!email) return;
+
+    const { data: profile } = await params.admin
+      .from("profiles")
+      .select("full_name")
+      .eq("user_id", params.organiserId)
+      .maybeSingle();
+
+    const firstName = (profile?.full_name || "Organizer").split(" ")[0];
+    const fromEmail =
+      Deno.env.get("TICKETS_FROM_EMAIL") || "EventRally Payouts <tickets@send.geteventrally.com>";
+    const maskedAcct = params.accountNumber ? `••••${params.accountNumber.slice(-4)}` : "";
+
+    const subject =
+      params.status === "paid"
+        ? `Payout Completed: ₦${params.amount.toLocaleString()} sent to ${params.bankName}`
+        : params.status === "processing"
+        ? `Withdrawal Initiated: ₦${params.amount.toLocaleString()} to ${params.bankName}`
+        : `Withdrawal Failed: ₦${params.amount.toLocaleString()} could not be sent`;
+
+    const headline =
+      params.status === "paid"
+        ? "Your payout has been sent"
+        : params.status === "processing"
+        ? "Your withdrawal is being processed"
+        : "Your withdrawal could not be completed";
+
+    const accent =
+      params.status === "paid" ? "#16A34A" : params.status === "processing" ? "#0058BE" : "#DC2626";
+
+    const noteHtml =
+      params.status === "failed"
+        ? `<p style="color:#DC2626;font-size:13px;margin:12px 0 0;">Reason: ${params.failureReason || "Transfer rejected by destination bank"}. Your balance remains available in your EventRally Payments dashboard.</p>`
+        : `<p style="color:#475569;font-size:13px;margin:12px 0 0;">${
+            params.status === "paid"
+              ? "Your funds have been disbursed and should reflect in your bank account shortly."
+              : "We have submitted your transfer to your bank via Bachs. You will receive another confirmation once it settles."
+          }</p>`;
+
+    const html = `
+      <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;">
+        <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;">
+          <div style="font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${accent};">EventRally Payout Update</div>
+          <h1 style="font-size:22px;margin:8px 0 4px;">${headline}</h1>
+          <p style="font-size:14px;color:#475569;margin:0 0 20px;">Hi ${firstName}, here are the details for your withdrawal:</p>
+          <div style="background:#f1f5f9;border-radius:12px;padding:16px;font-size:13px;line-height:1.7;">
+            <div><strong>Amount:</strong> ₦${params.amount.toLocaleString()}</div>
+            <div><strong>Destination:</strong> ${params.bankName} (${maskedAcct})</div>
+            <div><strong>Account Name:</strong> ${params.accountName}</div>
+            <div><strong>Reference:</strong> <code>${params.reference}</code></div>
+            <div><strong>Status:</strong> ${params.status.toUpperCase()}</div>
+          </div>
+          ${noteHtml}
+          <p style="font-size:12px;color:#94a3b8;margin:24px 0 0;">Need help? Reply to this email or visit <a href="https://www.geteventrally.com/dashboard/payments" style="color:#0058BE;">EventRally Payments</a>.</p>
+        </div>
+      </div>
+    `;
+
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [email],
+        subject,
+        html,
+      }),
+    });
+  } catch (emailErr) {
+    console.warn("bachs-payout: Failed to send payout notification email:", emailErr);
+  }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -186,23 +279,29 @@ serve(async (req) => {
       });
 
       const destJson = await destRes.json().catch(() => ({}));
-      if (!destRes.ok || destJson?.status !== "success" || !destJson?.data?.id) {
+      const resolvedDestId = destJson?.data?.id || destJson?.id;
+      if (!destRes.ok || !resolvedDestId) {
         console.error("bachs-payout: Failed to register destination:", destJson);
         // Release the claimed payout request as failed
         await admin
           .from("payout_requests")
-          .update({ status: "failed", failure_reason: destJson?.message || "Destination registration rejected" })
+          .update({
+            status: "failed",
+            failure_reason: destJson?.message || destJson?.detail || "Destination registration rejected",
+          })
           .eq("id", payoutId);
 
         return jsonResponse(
           {
-            error: "Failed to register payout bank destination with Bachs: " + (destJson?.message || `HTTP ${destRes.status}`),
+            error:
+              "Failed to register payout bank destination with Bachs: " +
+              (destJson?.message || destJson?.detail || `HTTP ${destRes.status}`),
           },
           400
         );
       }
 
-      destinationId = destJson.data.id;
+      destinationId = resolvedDestId;
 
       // Cache destination ID in profile and update payout request
       await Promise.all([
@@ -218,7 +317,7 @@ serve(async (req) => {
       amount: String(disburseAmount.toFixed(2)),
       currency: "NGN",
       reference: payoutRef,
-      narration: `EventGuru Ticket Settlement`,
+      narration: `EventRally Ticket Settlement`,
       metadata: {
         payout_request_id: payoutId,
         organiser_id: targetOrganiserId,
@@ -236,8 +335,9 @@ serve(async (req) => {
     });
 
     const payoutJson = await payoutRes.json().catch(() => ({}));
-    if (!payoutRes.ok || payoutJson?.status !== "success") {
-      const errMsg = payoutJson?.message || `HTTP ${payoutRes.status} transfer error`;
+    const bachsData = payoutJson?.data || payoutJson;
+    if (!payoutRes.ok || !bachsData?.id || payoutJson?.status === "error") {
+      const errMsg = payoutJson?.message || payoutJson?.detail || `HTTP ${payoutRes.status} transfer error`;
       console.error("bachs-payout: Bachs payout rejected:", payoutJson);
 
       await admin
@@ -249,10 +349,21 @@ serve(async (req) => {
         })
         .eq("id", payoutId);
 
+      await sendPayoutNotificationEmail({
+        admin,
+        organiserId: targetOrganiserId,
+        amount: disburseAmount,
+        bankName: profile.bank_name,
+        accountNumber: profile.account_number,
+        accountName: profile.account_name,
+        reference: payoutRef,
+        status: "failed",
+        failureReason: errMsg,
+      });
+
       return jsonResponse({ error: "Bachs payout execution failed: " + errMsg }, 400);
     }
 
-    const bachsData = payoutJson.data;
     const isCompleted = bachsData.status === "succeeded";
 
     // 5. Update payout record status
@@ -266,6 +377,17 @@ serve(async (req) => {
         processed_at: new Date().toISOString(),
       })
       .eq("id", payoutId);
+
+    await sendPayoutNotificationEmail({
+      admin,
+      organiserId: targetOrganiserId,
+      amount: disburseAmount,
+      bankName: profile.bank_name,
+      accountNumber: profile.account_number,
+      accountName: profile.account_name,
+      reference: bachsData.reference || payoutRef,
+      status: isCompleted ? "paid" : "processing",
+    });
 
     // 6. Record in financial audit logs
     try {

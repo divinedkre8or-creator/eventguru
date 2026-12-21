@@ -354,9 +354,33 @@ serve(async (req) => {
         query = query.eq("reference", reference);
       }
 
-      const { error: pErr } = await query;
+      const { data: updatedPayouts, error: pErr } = await query.select("*");
       if (pErr) {
         console.error("bachs-webhook: Failed to update payout to paid:", pErr);
+      } else if (Array.isArray(updatedPayouts) && updatedPayouts.length > 0) {
+        const pr = updatedPayouts[0];
+        const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") ?? "";
+        if (RESEND_API_KEY && pr.organiser_id) {
+          try {
+            const { data: uRes } = await admin.auth.admin.getUserById(pr.organiser_id);
+            const email = uRes?.user?.email;
+            if (email) {
+              const fromEmail = Deno.env.get("TICKETS_FROM_EMAIL") || "EventRally Payouts <tickets@send.geteventrally.com>";
+              await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  from: fromEmail,
+                  to: [email],
+                  subject: `Payout Settled: ₦${Number(pr.amount || 0).toLocaleString()} sent to ${pr.bank_name}`,
+                  html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;"><div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;"><div style="font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#16A34A;">EventRally Payout Confirmed</div><h1 style="font-size:22px;margin:8px 0 8px;">Your payout has settled</h1><p style="font-size:14px;color:#475569;margin:0 0 16px;">Your withdrawal of <strong>₦${Number(pr.amount || 0).toLocaleString()}</strong> to <strong>${pr.bank_name}</strong> (${pr.account_number}) has been completed.</p><p style="font-size:12px;color:#64748b;">Reference: <code>${pr.reference || reference || payoutId}</code></p></div></div>`,
+                }),
+              });
+            }
+          } catch (emailErr) {
+            console.warn("bachs-webhook: payout settled email notice:", emailErr);
+          }
+        }
       }
     }
 
@@ -382,7 +406,32 @@ serve(async (req) => {
         query = query.eq("reference", reference);
       }
 
-      await query;
+      const { data: failedPayouts } = await query.select("*");
+      if (Array.isArray(failedPayouts) && failedPayouts.length > 0) {
+        const pr = failedPayouts[0];
+        const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") ?? "";
+        if (RESEND_API_KEY && pr.organiser_id) {
+          try {
+            const { data: uRes } = await admin.auth.admin.getUserById(pr.organiser_id);
+            const email = uRes?.user?.email;
+            if (email) {
+              const fromEmail = Deno.env.get("TICKETS_FROM_EMAIL") || "EventRally Payouts <tickets@send.geteventrally.com>";
+              await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  from: fromEmail,
+                  to: [email],
+                  subject: `Withdrawal Failed: ₦${Number(pr.amount || 0).toLocaleString()} could not be sent`,
+                  html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;"><div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;"><div style="font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#DC2626;">EventRally Payout Alert</div><h1 style="font-size:22px;margin:8px 0 8px;">Your withdrawal failed</h1><p style="font-size:14px;color:#475569;margin:0 0 12px;">Your withdrawal of <strong>₦${Number(pr.amount || 0).toLocaleString()}</strong> to <strong>${pr.bank_name}</strong> could not be completed.</p><p style="font-size:13px;color:#DC2626;">Reason: ${reason}</p><p style="font-size:12px;color:#64748b;">Your funds remain safe in your available balance.</p></div></div>`,
+                }),
+              });
+            }
+          } catch (emailErr) {
+            console.warn("bachs-webhook: payout failed email notice:", emailErr);
+          }
+        }
+      }
     }
 
     return new Response(JSON.stringify({ received: true }), {

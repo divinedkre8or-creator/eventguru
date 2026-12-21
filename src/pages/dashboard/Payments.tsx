@@ -338,13 +338,25 @@ const Payments = () => {
         return;
       }
 
-      // If edge function returned a specific business rejection or invocation error, surface it directly.
+      // If edge function returned a specific business rejection or non-2xx error body, surface it directly.
       // (Direct client inserts into payout_requests are blocked by RLS hardening.)
-      const errMsg =
-        edgeData?.error ||
-        edgeError?.message ||
-        "Withdrawal service could not process your request right now. Please try again.";
-      throw new Error(errMsg);
+      let errMsg = edgeData?.error || "";
+      if (!errMsg && edgeError) {
+        try {
+          const ctx = (edgeError as any)?.context;
+          if (ctx && typeof ctx.json === "function") {
+            const errBody = await ctx.json();
+            if (errBody?.error) errMsg = errBody.error;
+          }
+        } catch {
+          // ignore body parse failure
+        }
+      }
+      throw new Error(
+        errMsg ||
+          edgeError?.message ||
+          "Withdrawal service could not process your request right now. Please try again."
+      );
     } catch (err: any) {
       console.error("Withdrawal execution error:", err);
       toast.error(err.message || "Failed to process withdrawal. Please try again.");
