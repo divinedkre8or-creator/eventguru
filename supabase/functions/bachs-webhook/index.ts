@@ -132,6 +132,23 @@ async function verifyWebhookSignature(
   }
 }
 
+/**
+ * Safely extracts major-unit fee amount from Bachs payloads.
+ * Bachs returns `fees` as either a number, numeric string, or `{ amount, currency, breakdown }`.
+ */
+function parseBachsFeeMajor(rawFees: unknown): number {
+  if (typeof rawFees === "number" && Number.isFinite(rawFees)) return Math.max(0, rawFees);
+  if (typeof rawFees === "string") {
+    const parsed = Number.parseFloat(rawFees);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  if (rawFees && typeof rawFees === "object" && "amount" in rawFees) {
+    const parsed = Number.parseFloat(String((rawFees as { amount?: unknown }).amount ?? 0));
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  return 0;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -237,7 +254,8 @@ serve(async (req) => {
 
         const amountMajor = Number(eventData.amount || eventData.charge?.amount || 0);
         const amountKobo = Math.round(amountMajor * 100);
-        const feesKobo = Math.round(Number(eventData.fees || eventData.charge?.fees || 0) * 100);
+        const feeMajor = parseBachsFeeMajor(eventData.fees ?? eventData.charge?.fees);
+        const feesKobo = Math.round(feeMajor * 100);
 
         const { data: rpcResult, error: rpcError } = await admin.rpc("finalize_order_payment", {
           p_payment_reference: reference,
@@ -250,14 +268,68 @@ serve(async (req) => {
 
         if (rpcError) {
           console.error("bachs-webhook: finalize_order_payment error:", rpcError);
+          await admin.from("financial_audit_logs").insert({
+            entity_type: "order",
+            entity_id: reference,
+            action: "WEBHOOK_FINALIZATION_ERROR",
+            actor_type: "bachs_webhook",
+            reference,
+            metadata: { error: rpcError.message, checkoutId, amountMajor, feeMajor },
+          });
         } else {
           console.log("bachs-webhook: Finalized successfully:", rpcResult);
-          const primaryTicketId = rpcResult?.registration_id;
+          const primaryTicketId =
+            rpcResult?.registration_id ||
+            (Array.isArray(rpcResult?.ticket_ids) ? rpcResult.ticket_ids[0] : null);
           if (primaryTicketId) {
             admin.functions.invoke("send-ticket", {
               body: { registrationId: primaryTicketId, paymentReference: reference },
             }).catch((err: any) => console.warn("bachs-webhook: send-ticket notice:", err));
           }
+        }
+      }
+    }
+
+    // =========================================================================
+    // 1b. TICKET CHECKOUT FAILED / CANCELLED / EXPIRED
+    // =========================================================================
+    if (
+      eventType === "collection.failed" ||
+      eventType === "checkout.failed" ||
+      eventType === "checkout.expired" ||
+      eventType === "checkout.cancelled" ||
+      eventType === "charge.failed"
+    ) {
+      const reference = eventData.reference || eventData.charge?.reference;
+      const checkoutId = eventData.checkout_id || eventData.id;
+      const metadata = eventData.metadata || eventData.charge?.meta || {};
+      const purpose = metadata.purpose || "event_ticket";
+
+      if (purpose === "event_ticket" && (reference || checkoutId)) {
+        let cancelQuery = admin
+          .from("orders")
+          .update({
+            payment_status: "failed",
+            order_status: "cancelled",
+          })
+          .eq("payment_status", "pending");
+
+        cancelQuery = reference
+          ? cancelQuery.eq("payment_reference", reference)
+          : cancelQuery.eq("gateway_transaction_id", checkoutId);
+
+        const { error: cancelErr } = await cancelQuery;
+        if (cancelErr) {
+          console.error("bachs-webhook: Failed to mark order cancelled:", cancelErr);
+        } else {
+          await admin.from("financial_audit_logs").insert({
+            entity_type: "order",
+            entity_id: reference || checkoutId,
+            action: "PAYMENT_FAILED_OR_EXPIRED",
+            actor_type: "bachs_webhook",
+            reference: reference || checkoutId,
+            metadata: { eventType, checkoutId },
+          });
         }
       }
     }

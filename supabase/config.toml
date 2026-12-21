@@ -40,6 +40,12 @@ verify_jwt = false
 [functions.paystack-webhook]
 verify_jwt = false
 
+# Bachs payment & payout webhook endpoint. Must be callable by Bachs.io servers,
+# so JWT verification is disabled; requests are authenticated inside the handler
+# via HMAC SHA-256 signature verification using BACHS_WEBHOOK_KEY.
+[functions.bachs-webhook]
+verify_jwt = false
+
 # SMS messaging wallet funding endpoint.
 [functions.fund-wallet]
 verify_jwt = true

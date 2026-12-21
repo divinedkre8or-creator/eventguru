@@ -46,7 +46,8 @@ const AdminTransactions = () => {
   const [payouts, setPayouts] = useState<AdminPayoutRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("paid");
+  const [syncingPending, setSyncingPending] = useState(false);
 
   // Payout action modal / dialog state
   const [processingPayoutId, setProcessingPayoutId] = useState<string | null>(null);
@@ -224,6 +225,27 @@ const AdminTransactions = () => {
     }
   };
 
+  const handleSyncPending = async () => {
+    setSyncingPending(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("bachs-checkout", {
+        body: { action: "reconcile_pending" },
+      });
+      if (error || !data?.ok) {
+        throw new Error(data?.error || error?.message || "Failed to reconcile pending orders");
+      }
+      toast.success(
+        `Synced ${data.checked} pending order(s): ${data.finalized} paid, ${data.cancelled} cancelled, ${data.stillPending} open.`
+      );
+      await fetchAdminData();
+    } catch (err: any) {
+      console.error("Reconcile pending error:", err);
+      toast.error(err.message || "Failed to sync pending payments");
+    } finally {
+      setSyncingPending(false);
+    }
+  };
+
   const filteredOrders = orders.filter((tx) => {
     const matchSearch =
       tx.customer_name.toLowerCase().includes(search.toLowerCase()) ||
@@ -234,14 +256,18 @@ const AdminTransactions = () => {
     const matchStatus =
       statusFilter === "all" ||
       (statusFilter === "paid" && tx.payment_status === "paid") ||
+      (statusFilter === "pending" && tx.payment_status === "pending") ||
+      (statusFilter === "failed" && (tx.payment_status === "failed" || tx.order_status === "cancelled")) ||
       (statusFilter === "free" && tx.payment_status === "free");
 
     return matchSearch && matchStatus;
   });
 
-  const totalVolume = filteredOrders.reduce((sum, t) => sum + t.subtotal, 0);
-  const totalPlatformFees = filteredOrders.reduce((sum, t) => sum + t.platform_fee, 0);
-  const totalOrganiserNet = filteredOrders.reduce((sum, t) => sum + t.organiser_net, 0);
+  // Authoritative totals reflect ONLY confirmed paid transactions.
+  const paidOrders = filteredOrders.filter((t) => t.payment_status === "paid");
+  const totalVolume = paidOrders.reduce((sum, t) => sum + t.subtotal, 0);
+  const totalPlatformFees = paidOrders.reduce((sum, t) => sum + t.platform_fee, 0);
+  const totalOrganiserNet = paidOrders.reduce((sum, t) => sum + t.organiser_net, 0);
 
   const handleExportCSV = () => {
     if (filteredOrders.length === 0) {
@@ -292,6 +318,16 @@ const AdminTransactions = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            onClick={handleSyncPending}
+            variant="secondary"
+            size="sm"
+            className="text-xs font-bold h-9 gap-1.5"
+            disabled={syncingPending || loading}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingPending ? "animate-spin" : ""}`} /> Sync Pending
+          </Button>
+
           <Button
             onClick={fetchAdminData}
             variant="outline"
@@ -367,17 +403,23 @@ const AdminTransactions = () => {
             </div>
 
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-              {["all", "paid", "free"].map((tf) => (
+              {[
+                { key: "paid", label: "Paid" },
+                { key: "pending", label: "Pending" },
+                { key: "failed", label: "Failed / Cancelled" },
+                { key: "free", label: "Free" },
+                { key: "all", label: "All" },
+              ].map((tf) => (
                 <button
-                  key={tf}
-                  onClick={() => setStatusFilter(tf)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold capitalize border transition-all whitespace-nowrap ${
-                    statusFilter === tf
+                  key={tf.key}
+                  onClick={() => setStatusFilter(tf.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all whitespace-nowrap ${
+                    statusFilter === tf.key
                       ? "bg-primary text-primary-foreground border-primary"
                       : "bg-card text-muted-foreground border-border hover:bg-muted"
                   }`}
                 >
-                  {tf}
+                  {tf.label}
                 </button>
               ))}
             </div>
@@ -423,9 +465,11 @@ const AdminTransactions = () => {
                             ? "bg-chart-green/10 text-chart-green"
                             : o.payment_status === "free"
                             ? "bg-chart-blue/10 text-chart-blue"
+                            : o.payment_status === "failed" || o.order_status === "cancelled"
+                            ? "bg-destructive/10 text-destructive"
                             : "bg-amber-500/10 text-amber-500"
                         }`}>
-                          {o.payment_status}
+                          {o.order_status === "cancelled" || o.payment_status === "failed" ? "cancelled" : o.payment_status}
                         </span>
                       </td>
                     </tr>
@@ -451,9 +495,11 @@ const AdminTransactions = () => {
                           ? "bg-chart-green/10 text-chart-green"
                           : o.payment_status === "free"
                           ? "bg-chart-blue/10 text-chart-blue"
+                          : o.payment_status === "failed" || o.order_status === "cancelled"
+                          ? "bg-destructive/10 text-destructive"
                           : "bg-amber-500/10 text-amber-500"
                       }`}>
-                        {o.payment_status}
+                        {o.order_status === "cancelled" || o.payment_status === "failed" ? "cancelled" : o.payment_status}
                       </span>
                     </div>
 

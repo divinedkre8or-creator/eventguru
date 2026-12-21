@@ -25,6 +25,19 @@ const jsonResponse = (data: unknown, status = 200) =>
 
 const reject = (reason: string, status = 200) => jsonResponse({ ok: false, reason }, status);
 
+function parseBachsFeeMajor(rawFees: unknown): number {
+  if (typeof rawFees === "number" && Number.isFinite(rawFees)) return Math.max(0, rawFees);
+  if (typeof rawFees === "string") {
+    const parsed = Number.parseFloat(rawFees);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  if (rawFees && typeof rawFees === "object" && "amount" in rawFees) {
+    const parsed = Number.parseFloat(String((rawFees as { amount?: unknown }).amount ?? 0));
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  return 0;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -242,6 +255,106 @@ serve(async (req) => {
         unitsAdded: smsUnits,
         newBalance: rpcResult?.new_balance,
         reference: authoritativeReference,
+      });
+    }
+
+    // =========================================================================
+    // ACTION: RECONCILE_PENDING (Admin-only bulk sync of pending Bachs orders)
+    // =========================================================================
+    if (action === "reconcile_pending") {
+      if (!userId) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+
+      const { data: roleRow } = await admin
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", userId)
+        .eq("role", "admin")
+        .maybeSingle();
+
+      if (!roleRow) {
+        return jsonResponse({ ok: false, error: "Admin privileges required" }, 403);
+      }
+
+      const { data: pendingOrders, error: pendingErr } = await admin
+        .from("orders")
+        .select("id, payment_reference, gateway_transaction_id, amount_expected, currency, created_at")
+        .eq("payment_status", "pending")
+        .not("gateway_transaction_id", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(50);
+
+      if (pendingErr) {
+        return jsonResponse({ ok: false, error: pendingErr.message }, 500);
+      }
+
+      let finalizedCount = 0;
+      let cancelledCount = 0;
+      let stillPendingCount = 0;
+      const errors: string[] = [];
+
+      for (const ord of pendingOrders || []) {
+        const chkId = ord.gateway_transaction_id;
+        try {
+          const sRes = await fetch(`${BACHS_BASE_URL}/checkout-sessions/${encodeURIComponent(chkId)}`, {
+            headers: {
+              Authorization: `Bearer ${BACHS_SECRET_KEY}`,
+              "Content-Type": "application/json",
+            },
+          });
+          if (!sRes.ok) {
+            stillPendingCount++;
+            continue;
+          }
+          const sData = await sRes.json().catch(() => ({}));
+          const pStatus = String(sData.payment_status || sData.status || "").toLowerCase();
+          const cStatus = String(sData.charge?.status || "").toLowerCase();
+
+          if (pStatus === "paid" || pStatus === "succeeded" || cStatus === "succeeded") {
+            const amountMajor = Number(sData.amount || sData.pricing?.amount || ord.amount_expected || 0);
+            const feeMajor = parseBachsFeeMajor(sData.fees ?? sData.charge?.fees);
+            const { error: rpcErr } = await admin.rpc("finalize_order_payment", {
+              p_payment_reference: ord.payment_reference,
+              p_gateway_transaction_id: chkId,
+              p_gateway_amount_kobo: Math.round(amountMajor * 100),
+              p_gateway_currency: String(sData.currency || ord.currency || "NGN").toUpperCase(),
+              p_gateway_fee_kobo: Math.round(feeMajor * 100),
+              p_actor_type: "admin_reconcile",
+            });
+            if (rpcErr) {
+              errors.push(`${ord.payment_reference}: ${rpcErr.message}`);
+            } else {
+              finalizedCount++;
+            }
+          } else if (
+            pStatus === "expired" ||
+            pStatus === "failed" ||
+            pStatus === "cancelled" ||
+            cStatus === "failed" ||
+            cStatus === "cancelled"
+          ) {
+            await admin
+              .from("orders")
+              .update({ payment_status: "failed", order_status: "cancelled" })
+              .eq("id", ord.id)
+              .eq("payment_status", "pending");
+            cancelledCount++;
+          } else {
+            stillPendingCount++;
+          }
+        } catch (err: any) {
+          errors.push(`${ord.payment_reference}: ${err?.message || "verify error"}`);
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        checked: (pendingOrders || []).length,
+        finalized: finalizedCount,
+        cancelled: cancelledCount,
+        stillPending: stillPendingCount,
+        errors,
       });
     }
 
@@ -524,11 +637,25 @@ serve(async (req) => {
       return reject("Unable to verify session with Bachs: " + (sessionData?.message || `HTTP ${sessionRes.status}`));
     }
 
-    const paymentStatus = sessionData.payment_status || sessionData.status;
-    const chargeStatus = sessionData.charge?.status;
+    const paymentStatus = String(sessionData.payment_status || sessionData.status || "").toLowerCase();
+    const chargeStatus = String(sessionData.charge?.status || "").toLowerCase();
     const isPaid = paymentStatus === "paid" || paymentStatus === "succeeded" || chargeStatus === "succeeded";
 
     if (!isPaid) {
+      if (
+        paymentStatus === "expired" ||
+        paymentStatus === "failed" ||
+        paymentStatus === "cancelled" ||
+        chargeStatus === "failed" ||
+        chargeStatus === "cancelled"
+      ) {
+        await admin
+          .from("orders")
+          .update({ payment_status: "failed", order_status: "cancelled" })
+          .eq("id", orderRow.id)
+          .eq("payment_status", "pending");
+      }
+
       return jsonResponse({
         ok: false,
         reason: `Payment is not completed. Current status: ${paymentStatus || "open"}`,
@@ -537,9 +664,10 @@ serve(async (req) => {
     }
 
     // Amount paid in Major units and Kobo
-    const amountPaidMajor = Number(sessionData.amount) || Number(orderRow.amount_expected) || 0;
+    const amountPaidMajor = Number(sessionData.amount || sessionData.pricing?.amount) || Number(orderRow.amount_expected) || 0;
     const amountKobo = Math.round(amountPaidMajor * 100);
-    const feesKobo = Math.round(Number(sessionData.charge?.fees || 0) * 100);
+    const feeMajor = parseBachsFeeMajor(sessionData.fees ?? sessionData.charge?.fees);
+    const feesKobo = Math.round(feeMajor * 100);
 
     // Call atomic RPC
     console.log(`bachs-checkout: Finalizing order ${orderRow.id} via finalize_order_payment RPC...`);

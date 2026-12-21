@@ -338,33 +338,13 @@ const Payments = () => {
         return;
       }
 
-      // If edge function returned a specific business rejection
-      if (edgeData?.error) {
-        throw new Error(edgeData.error);
-      }
-
-      // 2. Safe Fallback: Record withdrawal in payout_requests table if Edge Function is offline
-      console.warn("bachs-payout edge function notice, executing database fallback:", edgeError);
-
-      const { error: insertErr } = await (supabase.from as any)("payout_requests").insert({
-        organiser_id: user.id,
-        amount: availableBalance,
-        currency: "NGN",
-        bank_name: bankName.trim(),
-        account_number: accountNumber.trim(),
-        account_name: accountName.trim(),
-        status: "pending",
-        payout_gateway: "bachs",
-        admin_notes: "Organizer initiated withdrawal via dashboard",
-      });
-
-      if (insertErr) throw insertErr;
-
-      toast.success(
-        `Withdrawal of ₦${availableBalance.toLocaleString()} queued for settlement. Transfers process automatically.`
-      );
-      setIsWithdrawModalOpen(false);
-      await fetchFinancials();
+      // If edge function returned a specific business rejection or invocation error, surface it directly.
+      // (Direct client inserts into payout_requests are blocked by RLS hardening.)
+      const errMsg =
+        edgeData?.error ||
+        edgeError?.message ||
+        "Withdrawal service could not process your request right now. Please try again.";
+      throw new Error(errMsg);
     } catch (err: any) {
       console.error("Withdrawal execution error:", err);
       toast.error(err.message || "Failed to process withdrawal. Please try again.");
