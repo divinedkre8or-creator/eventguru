@@ -140,23 +140,22 @@ serve(async (req) => {
       );
     }
 
-    // 1. Verify caller session
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
+    // 1. Verify caller session using explicit Bearer token
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (!jwt) {
       return jsonResponse({ error: "Unauthorized: Missing Authorization header" }, 401);
     }
 
-    const authClient = createClient(SUPABASE_URL, ANON_KEY, {
-      global: { headers: { Authorization: authHeader } },
-    });
-    const { data: userData, error: userError } = await authClient.auth.getUser();
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+    const { data: userData, error: userError } = await admin.auth.getUser(jwt);
 
     if (userError || !userData?.user) {
-      return jsonResponse({ error: "Unauthorized: Invalid or expired session" }, 401);
+      console.error("bachs-payout: Auth verification failed:", userError?.message);
+      return jsonResponse({ error: "Unauthorized: Invalid or expired session. Please sign out and sign back in." }, 401);
     }
 
     const callerId = userData.user.id;
-    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 
     // 2. Parse request
     const body = await req.json().catch(() => ({}));

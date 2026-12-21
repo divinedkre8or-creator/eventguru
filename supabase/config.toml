@@ -46,6 +46,12 @@ verify_jwt = false
 [functions.bachs-webhook]
 verify_jwt = false
 
+# Automated Bachs bank payout endpoint. Gateway JWT verification is disabled so
+# ES256/asymmetric or refreshed user JWTs reach the handler, which explicitly
+# verifies the Bearer token via admin.auth.getUser(jwt).
+[functions.bachs-payout]
+verify_jwt = false
+
 # SMS messaging wallet funding endpoint.
 [functions.fund-wallet]
 verify_jwt = true

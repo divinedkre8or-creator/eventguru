@@ -324,9 +324,19 @@ const Payments = () => {
     setWithdrawing(true);
 
     try {
+      // 0. Ensure a fresh session token is attached to the payout request
+      let accessToken: string | undefined;
+      const { data: sessionData } = await supabase.auth.getSession();
+      accessToken = sessionData?.session?.access_token;
+      if (!accessToken) {
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        accessToken = refreshed?.session?.access_token;
+      }
+
       // 1. Attempt Automated Payout via Bachs Edge Function
       const { data: edgeData, error: edgeError } = await supabase.functions.invoke("bachs-payout", {
         body: { amount: availableBalance },
+        ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
       });
 
       if (!edgeError && edgeData?.ok) {
