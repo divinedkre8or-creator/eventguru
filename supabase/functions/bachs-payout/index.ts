@@ -252,7 +252,23 @@ serve(async (req) => {
     }
 
     // 3. Register or resolve Bachs destination (if not already cached or if bank changed)
-    const bankCode = profile.bank_code || "058";
+    // Normalize legacy NIP codes to the bank codes Bachs currently lists as payable.
+    const resolveBachsBankCode = (rawCode: unknown, bankName: unknown): string => {
+      const code = String(rawCode ?? "").trim();
+      const staleCodeAliases: Record<string, string> = {
+        "100004": "305", // OPay (PayCom)
+        "090267": "50211", // Kuda Bank
+        "100026": "940", // Carbon / One Finance
+        "000031": "105", // Premium Trust Bank
+      };
+      const normalizedName = String(bankName ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (normalizedName.includes("opay") || normalizedName.includes("paycom")) return "305";
+      if (normalizedName.includes("kuda")) return "50211";
+      if (normalizedName.includes("carbon") || normalizedName.includes("onefinance")) return "940";
+      if (normalizedName.includes("premiumtrust")) return "105";
+      return staleCodeAliases[code] || code || "058";
+    };
+    const bankCode = resolveBachsBankCode(profile.bank_code, profile.bank_name);
 
     if (!destinationId) {
       console.log(`bachs-payout: Registering fresh destination on Bachs for organiser ${targetOrganiserId}...`);

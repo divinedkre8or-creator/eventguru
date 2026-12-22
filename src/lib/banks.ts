@@ -9,10 +9,10 @@ export interface BankItem {
 }
 
 export const POPULAR_NIGERIAN_BANKS: BankItem[] = [
-  { name: "OPay (PayCom)", code: "100004", popular: true },
+  { name: "OPay (PayCom)", code: "305", popular: true },
   { name: "Moniepoint Microfinance Bank", code: "090405", popular: true },
   { name: "PalmPay", code: "100033", popular: true },
-  { name: "Kuda Bank", code: "090267", popular: true },
+  { name: "Kuda Bank", code: "50211", popular: true },
   { name: "Guaranty Trust Bank (GTBank)", code: "058", popular: true },
   { name: "Zenith Bank", code: "057", popular: true },
   { name: "Access Bank", code: "044", popular: true },
@@ -34,11 +34,11 @@ export const POPULAR_NIGERIAN_BANKS: BankItem[] = [
   { name: "VFD Microfinance Bank", code: "566", popular: true },
   { name: "Rubies Bank", code: "125", popular: true },
   { name: "FairMoney Microfinance Bank", code: "090551", popular: true },
-  { name: "Carbon (One Finance)", code: "100026", popular: true },
+  { name: "Carbon (One Finance)", code: "940", popular: true },
   { name: "Parallex Bank", code: "526", popular: true },
   { name: "Signature Bank", code: "000034", popular: true },
   { name: "Optimus Bank", code: "000036", popular: true },
-  { name: "Premium Trust Bank", code: "000031", popular: true },
+  { name: "Premium Trust Bank", code: "105", popular: true },
 ];
 
 /**
