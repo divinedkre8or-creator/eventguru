@@ -256,12 +256,14 @@ serve(async (req) => {
 
     if (!destinationId) {
       console.log(`bachs-payout: Registering fresh destination on Bachs for organiser ${targetOrganiserId}...`);
+      const accountName = String(profile.account_name || "").trim();
       const destPayload = {
         type: "bank_account",
         currency: "NGN",
-        bank_code: bankCode,
+        name: `${profile.bank_name} - ${accountName || "Payout Account"}`.slice(0, 255),
+        bank_code: String(bankCode).trim(),
         account_number: String(profile.account_number).trim(),
-        account_holder_name: String(profile.account_name).trim(),
+        account_name: accountName,
         metadata: {
           organiser_id: targetOrganiserId,
           bank_name: profile.bank_name,
@@ -273,6 +275,7 @@ serve(async (req) => {
         headers: {
           Authorization: `Bearer ${BACHS_SECRET_KEY}`,
           "Content-Type": "application/json",
+          "Idempotency-Key": `dest-${payoutId}`,
         },
         body: JSON.stringify(destPayload),
       });
@@ -280,24 +283,55 @@ serve(async (req) => {
       const destJson = await destRes.json().catch(() => ({}));
       const resolvedDestId = destJson?.data?.id || destJson?.id;
       if (!destRes.ok || !resolvedDestId) {
+        const fieldErrors = Array.isArray(destJson?.errors)
+          ? destJson.errors
+              .map((e: any) => (e?.field ? `${e.field}: ${e.message}` : e?.message))
+              .filter(Boolean)
+              .join("; ")
+          : "";
+        const destErrMsg =
+          destJson?.message ||
+          destJson?.detail ||
+          fieldErrors ||
+          `HTTP ${destRes.status} ${destRes.statusText}`.trim();
+
         console.error("bachs-payout: Failed to register destination:", destJson);
         // Release the claimed payout request as failed
         await admin
           .from("payout_requests")
           .update({
             status: "failed",
-            failure_reason: destJson?.message || destJson?.detail || "Destination registration rejected",
+            failure_reason: destErrMsg || "Destination registration rejected",
+            processed_at: new Date().toISOString(),
           })
           .eq("id", payoutId);
 
         return jsonResponse(
           {
-            error:
-              "Failed to register payout bank destination with Bachs: " +
-              (destJson?.message || destJson?.detail || `HTTP ${destRes.status}`),
+            error: "Failed to register payout bank destination with Bachs: " + destErrMsg,
           },
           400
         );
+      }
+
+      const destUsable = destJson?.data?.is_usable ?? destJson?.is_usable;
+      const destStatus = destJson?.data?.status ?? destJson?.status;
+      if (destUsable === false) {
+        const reason =
+          destJson?.data?.status_reason ||
+          destJson?.status_reason ||
+          `Destination is not usable yet (status: ${destStatus || "unknown"})`;
+        console.error("bachs-payout: Registered destination is not usable:", destJson);
+        await admin
+          .from("payout_requests")
+          .update({
+            status: "failed",
+            failure_reason: reason,
+            processed_at: new Date().toISOString(),
+          })
+          .eq("id", payoutId);
+
+        return jsonResponse({ error: `Payout bank destination is not usable: ${reason}` }, 400);
       }
 
       destinationId = resolvedDestId;
@@ -314,9 +348,8 @@ serve(async (req) => {
     const payoutPayload = {
       destination: destinationId,
       amount: String(disburseAmount.toFixed(2)),
-      currency: "NGN",
       reference: payoutRef,
-      narration: `EventRally Ticket Settlement`,
+      narration: "EventRally",
       metadata: {
         payout_request_id: payoutId,
         organiser_id: targetOrganiserId,
@@ -335,8 +368,17 @@ serve(async (req) => {
 
     const payoutJson = await payoutRes.json().catch(() => ({}));
     const bachsData = payoutJson?.data || payoutJson;
-    if (!payoutRes.ok || !bachsData?.id || payoutJson?.status === "error") {
-      const errMsg = payoutJson?.message || payoutJson?.detail || `HTTP ${payoutRes.status} transfer error`;
+    if (
+      !payoutRes.ok ||
+      !bachsData?.id ||
+      payoutJson?.status === "error" ||
+      bachsData?.status === "failed"
+    ) {
+      const errMsg =
+        payoutJson?.message ||
+        payoutJson?.detail ||
+        bachsData?.failure_reason ||
+        `HTTP ${payoutRes.status} transfer error`;
       console.error("bachs-payout: Bachs payout rejected:", payoutJson);
 
       await admin
@@ -363,7 +405,7 @@ serve(async (req) => {
       return jsonResponse({ error: "Bachs payout execution failed: " + errMsg }, 400);
     }
 
-    const isCompleted = bachsData.status === "succeeded";
+    const isCompleted = bachsData.status === "completed" || bachsData.status === "succeeded";
 
     // 5. Update payout record status
     await admin

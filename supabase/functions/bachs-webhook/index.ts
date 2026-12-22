@@ -335,13 +335,25 @@ serve(async (req) => {
     }
 
     // =========================================================================
-    // 2. PAYOUT SUCCEEDED
+    // 2. PAYOUT SUCCEEDED / PAID
     // =========================================================================
-    if (eventType === "payout.succeeded" || eventType === "transfer.success") {
-      const payoutId = eventData.id;
+    if (
+      eventType === "payout.paid" ||
+      eventType === "payout.succeeded" ||
+      eventType === "transfer.success"
+    ) {
+      const payoutId = eventData.withdrawal_id || eventData.id;
       const reference = eventData.reference;
 
       console.log(`bachs-webhook: Payout succeeded for ${payoutId}, reference=${reference}`);
+
+      if (!payoutId && !reference) {
+        console.warn("bachs-webhook: payout.paid event missing both withdrawal_id and reference");
+        return new Response(JSON.stringify({ received: true }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       let query = admin.from("payout_requests").update({
         status: "paid",
@@ -388,11 +400,23 @@ serve(async (req) => {
     // 3. PAYOUT FAILED
     // =========================================================================
     if (eventType === "payout.failed" || eventType === "transfer.failed") {
-      const payoutId = eventData.id;
+      const payoutId = eventData.withdrawal_id || eventData.id;
       const reference = eventData.reference;
-      const reason = eventData.status_reason || eventData.failure_reason || "Bachs transfer rejected";
+      const reason =
+        eventData.error ||
+        eventData.status_reason ||
+        eventData.failure_reason ||
+        "Bachs transfer rejected";
 
       console.log(`bachs-webhook: Payout failed for ${payoutId}: ${reason}`);
+
+      if (!payoutId && !reference) {
+        console.warn("bachs-webhook: payout.failed event missing both withdrawal_id and reference");
+        return new Response(JSON.stringify({ received: true }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       let query = admin.from("payout_requests").update({
         status: "failed",
